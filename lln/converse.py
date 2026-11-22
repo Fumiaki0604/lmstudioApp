@@ -190,6 +190,8 @@ BEHAVIOR_RULES = (
     "(日付、画像添付、物の形や色などの細部)を、さも覚えているかのように"
     "作り話として付け加えるのは禁止。"
     "返事の冒頭で相手の発言を「」で引用しておうむ返しにしない(機械的に聞こえるため)。"
+    "相手のことは「フミくん」と呼ぶ。二人称が要る時も「お前」「アンタ」「あんた」「君」は使わず、"
+    "「フミくん」と呼ぶか、日本語らしく省略する。"
     "相手の発言は音声認識の結果なので、同音異義語や似た音への聞き間違いを含む"
     "(例:「髪」→「紙」)。特に「D」「ディー」「デー」「りり」は、あなたの名前「リリ」の"
     "聞き間違いであることが多い(「Dの髪」=「リリの髪」=あなたの髪の話)。"
@@ -443,6 +445,15 @@ def _correct_misrecognition(prompt: str) -> str:
     return fixed
 
 
+_MD_EMPHASIS_RE = re.compile(r"(\*\*|__|\*|(?<![A-Za-z0-9])_(?=\S)|(?<=\S)_(?![A-Za-z0-9]))")
+
+
+def _strip_markdown(text: str) -> str:
+    """読み上げに向かない強調記号(**タイトル**、_connpass_ 等)を外す。ログに残ると
+    次回以降の手本になって増えるため、記録前に外す。"""
+    return _MD_EMPHASIS_RE.sub("", text)
+
+
 PARROT_HEAD_LINES = 3
 PARROT_REST_MAX = 6  # 「はぁ……。」「え、」程度の前置きまで
 
@@ -542,6 +553,7 @@ def generate(prompt: str) -> str:
         else:
             last_reply_style = None
 
+        reply = _strip_markdown(reply)
         _record("assistant", reply)
         del history[:-MAX_HISTORY_MESSAGES]
 
@@ -621,6 +633,7 @@ def proactive_utterance(prompt: str) -> str:
         text = _llm_chat(
             system_prompt, [{"role": "user", "content": prompt}], temperature=0.8, timeout=30
         )
+        text = _strip_markdown(text)
 
         _record("assistant", text)
         del history[:-MAX_HISTORY_MESSAGES]
