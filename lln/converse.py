@@ -412,10 +412,14 @@ _CORRECT_PROMPT = (
     "ユーザーは音声アシスタント「リリ(リリン)」と話している。\n"
     "- 同音異義語・似た音の誤り(例:紙→髪)を直前の会話の流れから直す。"
     "「D」「ディー」「デー」「りり」等は名前「リリ」の誤りであることが多い\n"
-    "- 自信がない箇所や、正しそうな箇所は変えない。言い回しの整形や要約はしない\n"
+    "- ユーザーとリリは親しい間柄で、甘えた発言や冗談も多い。"
+    "文として意味が通る発言は、内容が意外・くだけた表現でも一切変えない(例:「ちゅーして」はそのまま)。"
+    "直すのは、そのままでは意味が通らない語だけ\n"
+    "- 自信がない箇所は変えない。言い回しの整形・句読点の追加・要約はしない\n"
     "- 直した文だけを1行で返す(説明や引用符は付けない)"
 )
 CORRECT_CONTEXT_MESSAGES = 4
+CORRECT_MAX_SPAN = 3  # 1か所で置き換えてよい元の文字数(かいぎ→会議、D→リリ)
 
 
 def _correct_misrecognition(prompt: str) -> str:
@@ -437,8 +441,18 @@ def _correct_misrecognition(prompt: str) -> str:
     except Exception as e:
         print(f"[correct] failed: {e}")
         return prompt
-    # 長さが大きく変わるのは整形・要約・応答をしてしまった時なので採用しない
-    if not fixed or abs(len(fixed) - len(prompt)) > max(6, len(prompt) // 2):
+    # LLMが勝手に足した句読点・空白は外す(読みやすさの整形は頼んでいない)
+    for ch in "、。 　":
+        if ch not in prompt:
+            fixed = fixed.replace(ch, "")
+    # 語の置き換え(D→リリ、紙→髪)だけを採用し、語の追加・削除を含む修正は捨てる。
+    # 「ちゅーして」に「ちゃん」を足すような、意味の通る発言の書き換えが実際に起きたため
+    to_hira = lambda t: "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in t)
+    ops = difflib.SequenceMatcher(None, to_hira(prompt), to_hira(fixed)).get_opcodes()
+    # 長い範囲の置き換えも、聞き間違いの修正ではなく言い換えなので捨てる(「ちゅーし」→「でき」等)
+    if not fixed or any(op in ("insert", "delete") or (op == "replace" and i2 - i1 > CORRECT_MAX_SPAN) for op, i1, i2, _, _ in ops):
+        if fixed != prompt:
+            print(f"[correct] rejected: {prompt} -> {fixed}")
         return prompt
     if fixed != prompt:
         print(f"[correct] {prompt} -> {fixed}")

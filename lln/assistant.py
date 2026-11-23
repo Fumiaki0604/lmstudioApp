@@ -271,6 +271,17 @@ def _launch_stt() -> None:
     subprocess.Popen(["open", "-n", STT_APP, "--stdout", LOG_PATH])
 
 
+# 入力デバイスの切り替え時(イヤホンの抜き差し等)にstt.appがinstallTapの例外で
+# クラッシュし、プロセスが消えたことに気付かず何時間も無反応になった(2026-11-23)。
+# エラー連発の検知だけでは死んだプロセスは拾えないため、生存も定期的に確認する。
+STT_ALIVE_CHECK_INTERVAL_SEC = 10.0
+STT_LAUNCH_GRACE_SEC = 10.0
+
+
+def _stt_alive() -> bool:
+    return subprocess.run(["pgrep", "-f", "stt.app/Contents/MacOS/stt"], capture_output=True).returncode == 0
+
+
 LISTENING_CHECK_INTERVAL_SEC = 1.0  # 設定画面でのON/OFF切り替えをどれくらい早く反映するか
 
 
@@ -280,6 +291,7 @@ def reactive_loop() -> None:
     stt_running = False
     consecutive_errors = 0
     last_listening_check = 0.0
+    last_alive_check = time.time() + STT_LAUNCH_GRACE_SEC
     seen_speak_end_time = last_speak_end_time
     echo_guard_until = 0.0
     short_fragment_guard_until = 0.0
@@ -321,6 +333,15 @@ def reactive_loop() -> None:
             if not stt_running:
                 time.sleep(0.5)
                 continue
+
+            if now - last_alive_check >= STT_ALIVE_CHECK_INTERVAL_SEC:
+                last_alive_check = now
+                if not _stt_alive():
+                    print("[warn] stt.app is not running (crashed?), restarting")
+                    _launch_stt()
+                    f.seek(0, os.SEEK_END)
+                    consecutive_errors = 0
+                    last_alive_check = now + STT_LAUNCH_GRACE_SEC  # 起動直後はプロセスが見えるまで待つ
 
             line = f.readline()
             if not line:
