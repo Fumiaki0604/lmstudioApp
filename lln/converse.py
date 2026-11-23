@@ -447,8 +447,9 @@ def _correct_misrecognition(prompt: str) -> str:
             fixed = fixed.replace(ch, "")
     # 語の置き換え(D→リリ、紙→髪)だけを採用し、語の追加・削除を含む修正は捨てる。
     # 「ちゅーして」に「ちゃん」を足すような、意味の通る発言の書き換えが実際に起きたため
-    to_hira = lambda t: "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in t)
-    ops = difflib.SequenceMatcher(None, to_hira(prompt), to_hira(fixed)).get_opcodes()
+    # ひらがな/カタカナを同一視すると、全文をカタカナに書き換えた修正(「食事をしてから」→
+    # 「スカシトシテカラ」)が小さな置き換えに見えて通ってしまったため、そのまま比べる
+    ops = difflib.SequenceMatcher(None, prompt, fixed, autojunk=False).get_opcodes()
     # 長い範囲の置き換えも、聞き間違いの修正ではなく言い換えなので捨てる(「ちゅーし」→「でき」等)
     if not fixed or any(op in ("insert", "delete") or (op == "replace" and i2 - i1 > CORRECT_MAX_SPAN) for op, i1, i2, _, _ in ops):
         if fixed != prompt:
@@ -457,6 +458,19 @@ def _correct_misrecognition(prompt: str) -> str:
     if fixed != prompt:
         print(f"[correct] {prompt} -> {fixed}")
     return fixed
+
+
+_JAPANESE_NOTE = "\n\n【重要】必ず日本語だけで返答すること。英語など他の言語で書いてはいけない。"
+_JP_CHAR_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+_LATIN_CHAR_RE = re.compile(r"[A-Za-z]")
+
+
+def _is_japanese(text: str) -> bool:
+    """本文が主に日本語か。会話の途中で突然英語だけで返す事例があった(2026-11-23)。
+    英単語(connpass、JAWS-UG等)が混じるのは普通なので、かな漢字がほとんど無い時だけ外れとみなす。"""
+    body = _STYLE_TAG_RE.sub("", text, count=1)
+    jp = len(_JP_CHAR_RE.findall(body))
+    return jp >= 10 or jp >= len(_LATIN_CHAR_RE.findall(body)) * 0.3
 
 
 _MD_EMPHASIS_RE = re.compile(r"(\*\*|__|\*|(?<![A-Za-z0-9])_(?=\S)|(?<=\S)_(?![A-Za-z0-9]))")
@@ -532,6 +546,9 @@ def generate(prompt: str) -> str:
 
             messages = _merge_consecutive_roles(_timestamped_messages(history))
             reply = _llm_chat(system_prompt, messages)
+            if not _is_japanese(reply):
+                print(f"[lang] non-Japanese reply, retrying: {reply[:80]!r}")
+                reply = _llm_chat(system_prompt + _JAPANESE_NOTE, messages)
 
             # プロンプト指示だけでは「前も言った」という事実に基づかない決めつけや、
             # 直前の発言とほぼ同一内容の使い回しを防ぎきれないことが実際に確認された
@@ -647,6 +664,9 @@ def proactive_utterance(prompt: str) -> str:
         text = _llm_chat(
             system_prompt, [{"role": "user", "content": prompt}], temperature=0.8, timeout=30
         )
+        if not _is_japanese(text):
+            print(f"[lang] non-Japanese proactive, retrying: {text[:80]!r}")
+            text = _llm_chat(system_prompt + _JAPANESE_NOTE, [{"role": "user", "content": prompt}], temperature=0.8, timeout=30)
         text = _strip_markdown(text)
 
         _record("assistant", text)
