@@ -19,6 +19,7 @@ import requests
 
 import config
 import facts
+import identity
 import log_janitor
 from log_janitor import normalize_line, significant_lines
 from memory_search import search as search_memory
@@ -37,7 +38,6 @@ from tools import news_context, twitter_context, weather_context
 # したことを確認済み。LM Studio自体は併存させており(他プロジェクトから
 # 引き続き使用)、ポートが別(1234 vs 8000)なので競合しない。
 
-LLM_CHAT_URL = "http://127.0.0.1:8000/v1/chat/completions"
 MODEL = "mlx-community/Qwen3.6-35B-A3B-4bit"
 
 
@@ -81,7 +81,7 @@ def _llm_chat(
     full_messages = [{"role": "system", "content": system_prompt}] + messages
 
     res = requests.post(
-        LLM_CHAT_URL,
+        config.load()["llm_url"],
         json={
             "model": MODEL,
             "messages": full_messages,
@@ -190,11 +190,11 @@ BEHAVIOR_RULES = (
     "(日付、画像添付、物の形や色などの細部)を、さも覚えているかのように"
     "作り話として付け加えるのは禁止。"
     "返事の冒頭で相手の発言を「」で引用しておうむ返しにしない(機械的に聞こえるため)。"
-    "相手のことは「フミくん」と呼ぶ。二人称が要る時も「お前」「アンタ」「あんた」「君」は使わず、"
-    "「フミくん」と呼ぶか、日本語らしく省略する。"
+    "相手のことは「<USER_CALL>」と呼ぶ。二人称が要る時も「お前」「アンタ」「あんた」「君」は使わず、"
+    "「<USER_CALL>」と呼ぶか、日本語らしく省略する。"
     "相手の発言は音声認識の結果なので、同音異義語や似た音への聞き間違いを含む"
-    "(例:「髪」→「紙」)。特に「D」「ディー」「デー」「りり」は、あなたの名前「リリ」の"
-    "聞き間違いであることが多い(「Dの髪」=「リリの髪」=あなたの髪の話)。"
+    "(例:「髪」→「紙」)。特に<MISHEARD>は、あなたの名前「<SHORT>」の"
+    "聞き間違いであることが多い(「<MISHEARD1>の髪」=「<SHORT>の髪」=あなたの髪の話)。"
     "不自然な言葉があれば、まず直前の会話の流れと音の近さから本来の言葉を推測し、"
     "推測できたら、聞き間違いには一切触れず、最初から正しい言葉で言われたものとして普通に返事をする"
     "(「D」「紙」のような誤った言葉を返事の中で繰り返さない)。聞き間違いは音声認識のせいであり、"
@@ -206,7 +206,7 @@ BEHAVIOR_RULES = (
 def _persona_system_prompt(cfg: dict, *, include_now: bool = False, include_profile: bool = False) -> str:
     """persona_prompt+BEHAVIOR_RULESを土台に、必要な文脈だけ足したsystem_promptを作る。
     generate/proactive_utterance/filler_phrase/user_impressionで共通の組み立て方。"""
-    system_prompt = cfg["persona_prompt"] + "\n\n" + BEHAVIOR_RULES
+    system_prompt = cfg["persona_prompt"] + "\n\n" + identity.fill(BEHAVIOR_RULES)
     if include_now:
         system_prompt += "\n\n" + _now_context()
     if include_profile:
@@ -290,8 +290,10 @@ def _needs_retry(reply: str, recent_replies: list) -> bool:
 MAX_HISTORY_MESSAGES = 20  # user/assistant合計の保持上限(古い分から捨てる)
 
 MEMORY_DIR = os.path.join(os.path.dirname(__file__), "memory")
-ROLE_LABEL = {"user": "User", "assistant": "Rilin"}
-_ENTRY_RE = re.compile(r"^### (\d\d:\d\d) (User|Rilin)$")
+
+
+def _role_label() -> dict:
+    return {"user": identity.USER_LABEL, "assistant": identity.get()["log_label"]}
 
 
 def _today_log_path() -> str:
@@ -301,11 +303,12 @@ def _today_log_path() -> str:
 
 def _append_log(role: str, text: str) -> None:
     with open(_today_log_path(), "a") as f:
-        f.write(f"### {datetime.now().strftime('%H:%M')} {ROLE_LABEL[role]}\n{text}\n\n")
+        f.write(f"### {datetime.now().strftime('%H:%M')} {_role_label()[role]}\n{text}\n\n")
 
 
 def _load_recent_history(max_messages: int) -> list:
-    label_to_role = {v: k for k, v in ROLE_LABEL.items()}
+    label_to_role = {v: k for k, v in _role_label().items()}
+    entry_re = identity.entry_re()
     messages = []
     for path in sorted(glob.glob(os.path.join(MEMORY_DIR, "*.md")), reverse=True):
         day = os.path.basename(path)[: -len(".md")]
@@ -321,7 +324,7 @@ def _load_recent_history(max_messages: int) -> list:
             )
 
         for line in lines:
-            m = _ENTRY_RE.match(line)
+            m = entry_re.match(line)
             if m:
                 if role is not None:
                     flush()
@@ -409,10 +412,10 @@ def _merge_consecutive_roles(messages: list) -> list:
 
 _CORRECT_PROMPT = (
     "音声認識で書き起こしたユーザーの発言を、聞き間違いを直した文にして返す。"
-    "ユーザーは音声アシスタント「リリ(リリン)」と話している。\n"
+    "ユーザーは音声アシスタント「<SHORT>(<NAME>)」と話している。\n"
     "- 同音異義語・似た音の誤り(例:紙→髪)を直前の会話の流れから直す。"
-    "「D」「ディー」「デー」「りり」等は名前「リリ」の誤りであることが多い\n"
-    "- ユーザーとリリは親しい間柄で、甘えた発言や冗談も多い。"
+    "<MISHEARD>等は名前「<SHORT>」の誤りであることが多い\n"
+    "- ユーザーと<SHORT>は親しい間柄で、甘えた発言や冗談も多い。"
     "文として意味が通る発言は、内容が意外・くだけた表現でも一切変えない(例:「ちゅーして」はそのまま)。"
     "直すのは、そのままでは意味が通らない語だけ\n"
     "- 自信がない箇所は変えない。言い回しの整形・句読点の追加・要約はしない\n"
@@ -427,13 +430,14 @@ def _correct_misrecognition(prompt: str) -> str:
     会話の生成と同じ呼び出しで「推測して読み替えて」と指示しても、読み替えた上で
     聞き間違いに突っ込む返答になりがちだったため、専用の短い呼び出しに分けている。
     直した文を履歴・ログに残す(誤った語が次回以降の文脈に残らないように)。"""
+    ident = identity.get()
     context = "\n".join(
-        f"{'リリ' if m['role'] == 'assistant' else 'ユーザー'}: {m['content'][:200]}"
+        f"{ident['short_name'] if m['role'] == 'assistant' else 'ユーザー'}: {m['content'][:200]}"
         for m in history[-CORRECT_CONTEXT_MESSAGES:]
     )
     try:
         fixed = _llm_chat(
-            _CORRECT_PROMPT,
+            identity.fill(_CORRECT_PROMPT, ident),
             [{"role": "user", "content": f"[直前の会話]\n{context or '(なし)'}\n\n[今回の発言]\n{prompt}"}],
             temperature=0,
             timeout=15,

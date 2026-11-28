@@ -17,11 +17,11 @@ import os
 import re
 from collections import Counter
 
+import identity
 import memory_search
 
 MEMORY_DIR = os.path.join(os.path.dirname(__file__), "memory")
 QUARANTINE_DIR = os.path.join(MEMORY_DIR, "_quarantine")
-_ENTRY_RE = re.compile(r"^### (\d\d:\d\d) (User|Rilin)$")
 
 MIN_LINE_LEN = 12  # 「はぁ……」「ふぅ。」程度の短い相槌は口癖扱いしない
 MIN_REPEAT_ENTRIES = 3
@@ -40,9 +40,10 @@ def _parse(path: str):
     """(preamble行, [{"time","role","lines"}...]) を返す。linesは見出し行を含む生テキスト。"""
     with open(path) as f:
         lines = f.read().splitlines()
+    entry_re = identity.entry_re()
     preamble, entries = [], []
     for line in lines:
-        m = _ENTRY_RE.match(line)
+        m = entry_re.match(line)
         if m:
             entries.append({"time": m.group(1), "role": m.group(2), "lines": [line]})
         elif entries:
@@ -57,7 +58,7 @@ def _body(entry: dict) -> str:
 
 
 def _contaminated(entries: list) -> list:
-    rilin = [e for e in entries if e["role"] == "Rilin"]
+    rilin = [e for e in entries if e["role"] == identity.get()["log_label"]]
     counts = Counter(l for e in rilin for l in significant_lines(_body(e)))
     repeated = {l for l, c in counts.items() if c >= MIN_REPEAT_ENTRIES}
     return [e for e in rilin if significant_lines(_body(e)) & repeated]

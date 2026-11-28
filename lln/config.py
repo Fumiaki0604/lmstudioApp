@@ -17,6 +17,8 @@ DEFAULTS = {
     "user_profile": "",
     "pronunciation_entries": [{"word": "リリン", "yomi": "リリン", "accent": 0}],
     "discord_webhook_url": "",
+    # 別端末(クロワ等)からはTailscale経由でこのMacのSplashを使うため、接続先を設定で変えられるようにする
+    "llm_url": "http://127.0.0.1:8000/v1/chat/completions",
 }
 
 

@@ -20,19 +20,20 @@ import os
 import re
 from datetime import date
 
+import config
+import identity
+
 MEMORY_DIR = os.path.join(os.path.dirname(__file__), "memory")
 CACHE_PATH = os.path.join(MEMORY_DIR, ".embeddings.json")
 MODEL_NAME = "pkshatech/GLuCoSE-base-ja"
 
 # converse.pyがmemory_search.pyをimportしているため、循環import回避のため
-# LLM接続先はconverse.pyから共有せずここで独立に持つ(値は重複するが許容)。
-LLM_CHAT_URL = "http://127.0.0.1:8000/v1/chat/completions"
+# LLM呼び出しはconverse.pyから共有せずここで独立に持つ(接続先はconfigのllm_url)。
 LLM_MODEL = "mlx-community/Qwen3.6-35B-A3B-4bit"
 
 WORKING_SET_INTEREST_N = 5
 WORKING_SET_RECENT_N = 15
 
-_ENTRY_RE = re.compile(r"^### (\d\d:\d\d) (User|Rilin)$")
 
 _model = None
 
@@ -51,9 +52,10 @@ def _iter_entries_for_day(path: str):
     with open(path) as f:
         lines = f.read().splitlines()
 
+    entry_re = identity.entry_re()
     time_, role, buf = None, None, []
     for line in lines:
-        m = _ENTRY_RE.match(line)
+        m = entry_re.match(line)
         if m:
             if role is not None:
                 key = f"{day}_{time_}_{role}"
@@ -175,7 +177,7 @@ def _llm_interest_scores(system_prompt: str, items: list) -> dict:
     numbered = "\n".join(f"{i + 1}. {item}" for i, item in enumerate(items))
     try:
         res = requests.post(
-            LLM_CHAT_URL,
+            config.load()["llm_url"],
             json={
                 "model": LLM_MODEL,
                 "messages": [
@@ -222,8 +224,8 @@ def _refresh_top_interest_scores(entries: dict) -> None:
         for k, v in top
     ]
     system_prompt = (
-        f"あなたは「リリン」というキャラクターです。今日の日付は{today}です。"
-        "以下は、これまでリリンが特に興味を持ったと判定された話題です。"
+        f"あなたは「<NAME>」というキャラクターです。今日の日付は{today}です。"
+        "以下は、これまで<NAME>が特に興味を持ったと判定された話題です。"
         "時間が経った今あらためて振り返って、まだ同じくらい興味があるかを"
         "あなた自身の判断で0〜10に採点し直してください。\n\n"
         "スイーツや流行りものなど、世の中で中身が次々入れ替わっていく"
@@ -234,6 +236,7 @@ def _refresh_top_interest_scores(entries: dict) -> None:
         "出力は「番号: 点数」の形式で1行に1つずつ、他の説明は書かずに"
         "返してください。"
     )
+    system_prompt = identity.fill(system_prompt)
     keys = [k for k, _ in top]
     for idx, score in _llm_interest_scores(system_prompt, items).items():
         entries[keys[idx]]["interest"] = score
@@ -251,8 +254,8 @@ def update_interest_scores() -> None:
     if unscored:
         keys = list(unscored.keys())
         system_prompt = (
-            "あなたは「リリン」というキャラクターです。以下は過去の会話ログの"
-            "一部です。それぞれの発言について、リリン自身の視点で「この話題に"
+            "あなたは「<NAME>」というキャラクターです。以下は過去の会話ログの"
+            "一部です。それぞれの発言について、<NAME>自身の視点で「この話題に"
             "どれくらい興味を持ったか」を0〜10の整数で判定してください。\n\n"
             "「お風呂に入る」「もう夜だから寝る」のような定型的な生活ルーティン"
             "の報告は低く(0〜2程度)評価してください。新しい趣味の話、相手の"
@@ -261,6 +264,7 @@ def update_interest_scores() -> None:
             "出力は「番号: 点数」の形式で1行に1つずつ、他の説明は書かずに"
             "返してください。"
         )
+        system_prompt = identity.fill(system_prompt)
         items = [unscored[k]["text"][:200] for k in keys]
         for idx, score in _llm_interest_scores(system_prompt, items).items():
             entries[keys[idx]]["interest"] = score

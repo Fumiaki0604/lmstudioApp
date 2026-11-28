@@ -20,6 +20,7 @@ from datetime import date, datetime
 from janome.tokenizer import Tokenizer
 
 import config
+import identity
 import converse
 import discord_notify
 import dreaming
@@ -211,11 +212,10 @@ _SENTENCE_POS = {"動詞", "形容詞", "助詞", "感動詞"}
 _FRAGMENT_POS = {"名詞", "助動詞", "接頭詞", "副詞"}
 # Rilinの発話直後は「何食べたい？」→「カレー」のような1語の返事があり得るので通す
 FRAGMENT_REPLY_WINDOW_SEC = 60
-_CALL_NAME_RE = re.compile(r"リリ|りり")
 
 
 def is_fragment(text: str) -> bool:
-    if _CALL_NAME_RE.search(text) or text.rstrip().endswith(("？", "?")):
+    if identity.call_name_re().search(text) or text.rstrip().endswith(("？", "?")):
         return False
     pos = [t.part_of_speech.split(",")[0] for t in _tokenizer.tokenize(text)]
     pos = [p for p in pos if p != "記号"]
